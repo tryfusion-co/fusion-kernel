@@ -1,0 +1,13 @@
+[Unit]
+Description=Copy approved kernels from GitHub to the web server's folder
+
+[Service]
+Type=oneshot
+# ~/kernel-pull/repo holds one line, REPO=OWNER/NAME. Without it the unit fails and says so.
+EnvironmentFile=%h/kernel-pull/repo
+ExecStart=/usr/bin/python3 -I %h/kernel-pull/pull.py ${REPO} /srv/kernel
+TimeoutStartSec=2h
+Nice=10
+NoNewPrivileges=yes
+MemoryMax=1G
+# No ProtectSystem= or ReadWritePaths=: they make separate mounts, and a rename cannot cross one.

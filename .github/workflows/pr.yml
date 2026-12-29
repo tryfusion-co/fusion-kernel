@@ -1,0 +1,43 @@
+# Pull requests: check and build. Read-only token, no secret, nothing is signed or kept.
+# It reads the compiler cache that main wrote and never writes one.
+# The trigger is pull_request, never the _target kind, so a fork's code gets no rights here.
+name: pull-request
+on:
+  pull_request:
+permissions: {}
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  pr-check:   # main's rule asks for this name, so no other workflow may use it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - run: ci/checks.sh
+  build:
+    needs: pr-check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: compiler cache (read)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ matrix.arch }}-${{ hashFiles('ci/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.arch }}-${{ hashFiles('ci/Dockerfile') }}-
+      - run: KERNEL_CCACHE=$RUNNER_TEMP/ccache ci/runner-build.sh "$RUNNER_TEMP/out"
+        timeout-minutes: 325   # GitHub stops a job after 360

@@ -1,0 +1,9 @@
+# Fixes that software can ask the kernel for (package linux-fusion-fixes-KREL).
+# Read by ci/fixes.sh when a kernel is built; ci/make-kit.py puts the IDs in that package.
+# One line per fix: ID, then either the patches that make it up (all must be applied for the
+# fix to be listed), or upstream:VERSION once a stable release carries it (listed for builds
+# of VERSION and later).
+#
+# An ID never changes meaning. If a fix turns out to be incomplete, the corrected one gets a
+# new ID (igc-xdp-ring-reset-2) and software asks for that.
+igc-xdp-ring-reset 0001-igc-disable-NAPI-before-ring-reset.patch 0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch 0003-igc-re-arm-queue-interrupt-after-ring-reset.patch

@@ -1,0 +1,13 @@
+/build/
+/out/
+*.tar.xz
+*.tar.sign
+*.deb
+*.ko
+*.ko.xz
+*.o
+# keys: never commit one (ci/check-public.py fails on key material too)
+*.pem
+*.x509
+*.key
+__pycache__/

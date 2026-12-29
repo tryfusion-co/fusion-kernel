@@ -1,0 +1,133 @@
+From 6ac2d6e55320f72882a2e9fe5dfd7d1a92c08e6d Mon Sep 17 00:00:00 2001
+From: Matias Canovas <hello@hinotori.moe>
+Date: Sun, 8 Nov 2026 00:37:44 -0300
+Subject: [PATCH iwl-net 1/3] igc: disable NAPI before resetting rings for XDP
+ and XSK changes
+
+igc_xdp_set_prog() (program added to or removed from a running
+interface) and igc_xdp_enable_pool() / igc_xdp_disable_pool() (with a
+program attached) reset the queues in place, in this order:
+
+	igc_disable_rx_ring(rx_ring);	/* unmap and free RX buffers */
+	igc_disable_tx_ring(tx_ring);	/* unmap and free TX buffers */
+	napi_disable(napi);
+	...
+	napi_enable(napi);
+	igc_enable_tx_ring(tx_ring);
+	igc_enable_rx_ring(rx_ring);	/* reconfigure and refill */
+
+NAPI is still live while the rings are cleaned, and live again before
+they are rebuilt. An interrupt, the watchdog's EICS kick or an XSK
+wakeup in either window runs igc_poll() on a ring that
+igc_clean_rx_ring() is unmapping and draining at the same time. On an
+i226-V with the IOMMU on this gives a double DMA unmap in igc_poll()
+followed by a page refcount underflow:
+
+  WARNING: drivers/iommu/dma-iommu.c:1264 at iommu_dma_unmap_phys+0x86/0xb0, CPU#7: swapper/7/0
+   dma_unmap_phys
+   igc_poll
+   __napi_poll
+   net_rx_action
+  BUG: Bad page state in process journalctl  pfn:1231dc
+  page: refcount:-65535 mapcount:0 mapping:0000000000000000 ...
+
+or a NULL pointer dereference in the cleaner itself:
+
+  BUG: kernel NULL pointer dereference, address: 0000000000000034
+  RIP: 0010:__page_frag_cache_drain+0x9/0x30
+   igc_clean_rx_ring
+   igc_xdp_setup_pool
+   xsk_bind
+
+Disable NAPI before the rings are cleaned and enable it only once they
+are rebuilt, as igc_down() / igc_up() do, in all three places.
+
+The pool paths have had this order since AF_XDP zero-copy support was
+added. set_prog got it when igc_close() / igc_open(), which disable
+NAPI first, were replaced by the in-place ring reset.
+
+This change alone is not enough: the TX ring can still be written by
+other paths while it is cleaned, and the hardware can still DMA into
+the buffers; the next patches in this series deal with that.
+
+Fixes: fc9df2a0b520 ("igc: Enable RX via AF_XDP zero-copy")
+Fixes: 9acf59a752d4 ("igc: Enable TX via AF_XDP zero-copy")
+Fixes: be324b790368 ("igc: Avoid unnecessary link down event in XDP_SETUP_PROG process")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matias Canovas <hello@hinotori.moe>
+---
+ drivers/net/ethernet/intel/igc/igc_xdp.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/igc/igc_xdp.c b/drivers/net/ethernet/intel/igc/igc_xdp.c
+index 9eb47b4..856ac12 100644
+--- a/drivers/net/ethernet/intel/igc/igc_xdp.c
++++ b/drivers/net/ethernet/intel/igc/igc_xdp.c
+@@ -27,9 +27,9 @@ int igc_xdp_set_prog(struct igc_adapter *adapter, struct bpf_prog *prog,
+ 	need_update = !!adapter->xdp_prog != !!prog;
+ 	if (if_running && need_update) {
+ 		for (i = 0; i < adapter->num_rx_queues; i++) {
++			napi_disable(&adapter->rx_ring[i]->q_vector->napi);
+ 			igc_disable_rx_ring(adapter->rx_ring[i]);
+ 			igc_disable_tx_ring(adapter->tx_ring[i]);
+-			napi_disable(&adapter->rx_ring[i]->q_vector->napi);
+ 		}
+ 	}
+ 
+@@ -44,9 +44,9 @@ int igc_xdp_set_prog(struct igc_adapter *adapter, struct bpf_prog *prog,
+ 
+ 	if (if_running && need_update) {
+ 		for (i = 0; i < adapter->num_rx_queues; i++) {
+-			napi_enable(&adapter->rx_ring[i]->q_vector->napi);
+ 			igc_enable_tx_ring(adapter->tx_ring[i]);
+ 			igc_enable_rx_ring(adapter->rx_ring[i]);
++			napi_enable(&adapter->rx_ring[i]->q_vector->napi);
+ 		}
+ 	}
+ 
+@@ -92,18 +92,18 @@ static int igc_xdp_enable_pool(struct igc_adapter *adapter,
+ 	napi = &rx_ring->q_vector->napi;
+ 
+ 	if (needs_reset) {
++		napi_disable(napi);
+ 		igc_disable_rx_ring(rx_ring);
+ 		igc_disable_tx_ring(tx_ring);
+-		napi_disable(napi);
+ 	}
+ 
+ 	set_bit(IGC_RING_FLAG_AF_XDP_ZC, &rx_ring->flags);
+ 	set_bit(IGC_RING_FLAG_AF_XDP_ZC, &tx_ring->flags);
+ 
+ 	if (needs_reset) {
+-		napi_enable(napi);
+ 		igc_enable_rx_ring(rx_ring);
+ 		igc_enable_tx_ring(tx_ring);
++		napi_enable(napi);
+ 
+ 		err = igc_xsk_wakeup(ndev, queue_id, XDP_WAKEUP_RX);
+ 		if (err) {
+@@ -138,9 +138,9 @@ static int igc_xdp_disable_pool(struct igc_adapter *adapter, u16 queue_id)
+ 	napi = &rx_ring->q_vector->napi;
+ 
+ 	if (needs_reset) {
++		napi_disable(napi);
+ 		igc_disable_rx_ring(rx_ring);
+ 		igc_disable_tx_ring(tx_ring);
+-		napi_disable(napi);
+ 	}
+ 
+ 	xsk_pool_dma_unmap(pool, IGC_RX_DMA_ATTR);
+@@ -148,9 +148,9 @@ static int igc_xdp_disable_pool(struct igc_adapter *adapter, u16 queue_id)
+ 	clear_bit(IGC_RING_FLAG_AF_XDP_ZC, &tx_ring->flags);
+ 
+ 	if (needs_reset) {
+-		napi_enable(napi);
+ 		igc_enable_rx_ring(rx_ring);
+ 		igc_enable_tx_ring(tx_ring);
++		napi_enable(napi);
+ 	}
+ 
+ 	return 0;
+-- 
+2.47.3
+

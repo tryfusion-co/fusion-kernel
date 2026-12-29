@@ -1,0 +1,5 @@
+# Our patches on top of the official stable kernel, applied top to bottom with patch -p1.
+# Every patch here must go upstream; drop it once the stable release we build contains it.
+0001-igc-disable-NAPI-before-ring-reset.patch
+0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch
+0003-igc-re-arm-queue-interrupt-after-ring-reset.patch

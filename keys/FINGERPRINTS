@@ -1,0 +1,8 @@
+# Pinned OpenPGP keys (primary key fingerprints). build.sh trusts these and nothing else.
+# Changing this file needs review by a person: check the new key against
+# https://www.kernel.org/signature.html and the kernel.org WKD / keys repo.
+#
+# role       fingerprint                               file
+tarball      647F28654894E3BD457199BE38DBBDC86092693E  gregkh.asc      # Greg Kroah-Hartman (stable releases)
+tarball      ABAF11C65A2970B130ABE3C479BE3E4300411886  torvalds.asc    # Linus Torvalds (mainline x.y releases)
+checksums    B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1  autosigner.asc  # kernel.org checksum autosigner (sha256sums.asc)

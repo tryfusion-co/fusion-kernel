@@ -1,0 +1,101 @@
+From 1688bd0d12d4c89c49e87762d630fbab2719cd65 Mon Sep 17 00:00:00 2001
+From: Matias Canovas <hello@hinotori.moe>
+Date: Sun, 8 Nov 2026 00:37:44 -0300
+Subject: [PATCH iwl-net 3/3] igc: re-arm the queue interrupt after an in-place
+ ring reset
+
+igc auto-masks its MSI-X vectors (GPIE.EIAME / EIAM). A vector is
+unmasked again only by igc_ring_irq_enable() after a NAPI poll
+completes. If the interrupt fires while the queue's NAPI is disabled,
+napi_schedule_irqoff() in igc_msix_ring() does nothing, and the vector
+stays masked after napi_enable(). From then on that queue gets no
+interrupts: TX completions stop, the ring fills, the stack stops the
+queue and the netdev watchdog resets the adapter:
+
+  igc 0000:04:00.0 enp4s0: NETDEV WATCHDOG: CPU: 0: transmit queue 2 timed out 5732 ms
+  igc 0000:04:00.0 enp4s0: Reset adapter
+
+The register dump at the timeout shows the hardware idle (TDH == TDT),
+which fits a lost interrupt rather than a hung queue. The window exists
+without this series too; disabling NAPI for longer (previous patches)
+makes it easier to hit.
+
+igc_xdp_enable_pool() already calls igc_xsk_wakeup() after
+napi_enable(), but that raises a software interrupt through EICS,
+which is not guaranteed to fire on a masked vector.
+igc_xdp_set_prog() and igc_xdp_disable_pool() do nothing.
+
+After napi_enable() in all three paths, schedule NAPI directly. The
+poll ends in napi_complete_done() -> igc_ring_irq_enable(), which
+unmasks the vector.
+
+Tested with the whole series on Linux 7.3.3, i226-V (8086:125c), AMD
+IOMMU on, ~13,000 RX packets/s over 4 queues: 5000 cycles of driver-mode
+XDP attach, zero-copy XSK bind on a rotating queue, 20 ms of RX/TX,
+then XSK close and XDP detach in alternating order, followed by 2 minutes
+of traffic with no XDP changes. No WARN, oops, IOMMU fault or TX timeout,
+kernel not tainted, every TX queue still completing. The unpatched
+driver on the same port fails within 2 to 5 cycles.
+
+Fixes: fc9df2a0b520 ("igc: Enable RX via AF_XDP zero-copy")
+Fixes: be324b790368 ("igc: Avoid unnecessary link down event in XDP_SETUP_PROG process")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matias Canovas <hello@hinotori.moe>
+---
+ drivers/net/ethernet/intel/igc/igc_xdp.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/net/ethernet/intel/igc/igc_xdp.c b/drivers/net/ethernet/intel/igc/igc_xdp.c
+index 856ac12..7436153 100644
+--- a/drivers/net/ethernet/intel/igc/igc_xdp.c
++++ b/drivers/net/ethernet/intel/igc/igc_xdp.c
+@@ -7,6 +7,21 @@
+ #include "igc.h"
+ #include "igc_xdp.h"
+ 
++/* An interrupt that fires while a queue's NAPI is disabled is dropped by
++ * napi_schedule_irqoff() in igc_msix_ring(), and its MSI-X vector stays
++ * auto-masked (EIAM) until a poll completes and igc_ring_irq_enable()
++ * unmasks it. A software interrupt (EICS) is not guaranteed to fire on a
++ * masked vector, so after napi_enable() run one poll directly to re-arm
++ * the vector. Otherwise the queue can stop completing TX until the netdev
++ * watchdog resets the adapter.
++ */
++static void igc_xdp_kick_napi(struct napi_struct *napi)
++{
++	local_bh_disable();
++	napi_schedule(napi);
++	local_bh_enable();
++}
++
+ int igc_xdp_set_prog(struct igc_adapter *adapter, struct bpf_prog *prog,
+ 		     struct netlink_ext_ack *extack)
+ {
+@@ -48,6 +63,8 @@ int igc_xdp_set_prog(struct igc_adapter *adapter, struct bpf_prog *prog,
+ 			igc_enable_rx_ring(adapter->rx_ring[i]);
+ 			napi_enable(&adapter->rx_ring[i]->q_vector->napi);
+ 		}
++		for (i = 0; i < adapter->num_rx_queues; i++)
++			igc_xdp_kick_napi(&adapter->rx_ring[i]->q_vector->napi);
+ 	}
+ 
+ 	return 0;
+@@ -104,6 +121,7 @@ static int igc_xdp_enable_pool(struct igc_adapter *adapter,
+ 		igc_enable_rx_ring(rx_ring);
+ 		igc_enable_tx_ring(tx_ring);
+ 		napi_enable(napi);
++		igc_xdp_kick_napi(napi);
+ 
+ 		err = igc_xsk_wakeup(ndev, queue_id, XDP_WAKEUP_RX);
+ 		if (err) {
+@@ -151,6 +169,7 @@ static int igc_xdp_disable_pool(struct igc_adapter *adapter, u16 queue_id)
+ 		igc_enable_rx_ring(rx_ring);
+ 		igc_enable_tx_ring(tx_ring);
+ 		napi_enable(napi);
++		igc_xdp_kick_napi(napi);
+ 	}
+ 
+ 	return 0;
+-- 
+2.47.3
+

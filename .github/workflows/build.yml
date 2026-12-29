@@ -1,0 +1,117 @@
+# Build the kernel named in VERSION for each architecture and sign it as a CANDIDATE: an artifact of this
+# run, candidate-KREL-ARCH, with the exact source inside. It starts when VERSION changes on main, or by hand.
+# An artifact is there whole or not at all, and no release or tag is touched: when something fails, use
+# "Re-run failed jobs" (GitHub allows it for 30 days) or, while no tag has the name, start again. No job here
+# can write to the repo.
+# Two lines of jobs, not a matrix: a job that needs a matrix waits for all of it, and amd64 must be
+# able to go out while arm64 is still building, or has failed. The steps are written once (&, *).
+# The job that compiles cannot sign; the job that signs runs no kernel code.
+name: build
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: build
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      krel: ${{ steps.plan.outputs.krel }}
+    steps:
+      - name: only main makes candidates
+        run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - run: ci/checks.sh
+      - id: plan
+        run: |
+          set -euo pipefail
+          ci/plan.sh | tee -a "$GITHUB_OUTPUT"
+  build-amd64:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      ARCH: amd64
+    steps: &build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: compiler cache (read)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ env.ARCH }}-${{ hashFiles('ci/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ env.ARCH }}-${{ hashFiles('ci/Dockerfile') }}-
+      - run: KERNEL_CCACHE=$RUNNER_TEMP/ccache ci/runner-build.sh "$RUNNER_TEMP/out"
+        timeout-minutes: 325   # GitHub stops a job after 360
+      - name: compiler cache (write, also after a build that ran out of time, so that the next one ends)
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ env.ARCH }}-${{ hashFiles('ci/Dockerfile') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: built-${{ env.ARCH }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90   # longer than the job that signs can be run again (30 days)
+  build-arm64:
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      ARCH: arm64
+    steps: *build
+  candidate-amd64:
+    needs: [check, build-amd64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write   # cosign keyless
+    env:
+      ARCH: amd64
+      KREL: ${{ needs.check.outputs.krel }}
+    steps: &candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with: {name: "built-${{ env.ARCH }}", path: out}
+      - name: pinned cosign
+        run: ci/get-cosign.sh "$RUNNER_TEMP/cosign"
+      - name: add this repo at the commit built, count the files, sign the list
+        run: |
+          set -euo pipefail
+          git archive --prefix="kernel-build-$KREL/" -o "out/kernel-build-$KREL.tar" "$GITHUB_SHA"
+          COSIGN=$RUNNER_TEMP/cosign ci/kit.py sign candidate out "$KREL" "$ARCH" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: candidate-${{ env.KREL }}-${{ env.ARCH }}
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90   # the time there is to test and approve it
+  candidate-arm64:
+    needs: [check, build-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write   # cosign keyless
+    env:
+      ARCH: arm64
+      KREL: ${{ needs.check.outputs.krel }}
+    steps: *candidate

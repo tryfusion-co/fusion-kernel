@@ -1,0 +1,128 @@
+# Approve a candidate for ONE architecture and publish it. The owner makes the tag k<KREL>-<ARCH> on the commit
+# that was built, then starts this ON THAT TAG with the record of a clean stress run:
+#
+#   gh workflow run approve.yml --ref k<KREL>-<ARCH> -f run_id=BUILD_RUN -F stress_pass=@stress-pass
+#
+# Boxes trust what THIS file signs on a tag k<KREL>-<ARCH>, whatever the file says at that tag. So who may make
+# such a tag decides what boxes run: docs/settings.md. The packages stay byte for byte the candidate's.
+# Our own web server fetches the kit by itself (mirror/): no workflow holds a key to it.
+# When a job fails, "Re-run failed jobs" goes on where it stopped; GitHub allows that for 30 days.
+name: approve
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "the build run whose candidate was tested (the number in its address)"
+        required: true
+        type: string
+      stress_pass:
+        description: "the stress-pass file, whole (KEY=value lines, see README.md)"
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: approve
+  cancel-in-progress: false
+jobs:
+  kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read     # the artifact of the build run
+    outputs:
+      krel: ${{ steps.tag.outputs.krel }}
+      arch: ${{ steps.tag.outputs.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - id: tag
+        name: must run on the tag k<VERSION>-<ARCH>
+        run: |
+          set -euo pipefail
+          K=$(cat VERSION)
+          case $GITHUB_REF in
+            "refs/tags/k$K-amd64") A=amd64 ;;
+            "refs/tags/k$K-arm64") A=arm64 ;;
+            *) echo "run this on the tag k$K-amd64 or k$K-arm64"; exit 1 ;;
+          esac
+          printf '%s\n' "krel=$K" "arch=$A" >> "$GITHUB_OUTPUT"
+      - name: pinned cosign
+        run: ci/get-cosign.sh "$RUNNER_TEMP/cosign"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: candidate-${{ steps.tag.outputs.krel }}-${{ steps.tag.outputs.arch }}
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      # The log is public and shows a step's env and its script before it runs. So the pass comes from the file
+      # GitHub gives each job, and nothing of it is shown until make-kit.py has checked every line.
+      - name: the candidate, checked, plus the stress pass, make the kit
+        env:
+          KREL: ${{ steps.tag.outputs.krel }}
+          ARCH: ${{ steps.tag.outputs.arch }}
+        run: |
+          set -euo pipefail
+          COSIGN=$RUNNER_TEMP/cosign ci/kit.py verify candidate candidate "$KREL" "$ARCH" "$GITHUB_SHA"
+          jq -r .inputs.stress_pass "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/stress-pass"
+          ci/make-kit.py candidate "$KREL" "$ARCH" "$RUNNER_TEMP/stress-pass" kit
+          cat "kit/release-$ARCH.env"     # what the person who approves reads
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: kit
+          path: kit
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+  approve:
+    needs: kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: approve    # here the owner looks at the evidence of the run and says yes
+    permissions:
+      contents: read
+      id-token: write   # cosign keyless
+    env:
+      KREL: ${{ needs.kit.outputs.krel }}
+      ARCH: ${{ needs.kit.outputs.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with: {name: kit, path: kit}
+      - name: pinned cosign
+        run: ci/get-cosign.sh "$RUNNER_TEMP/cosign"
+      - name: count the files, sign, and check as our server does (the build's signature must not do for the approval)
+        run: |
+          set -euo pipefail
+          export COSIGN=$RUNNER_TEMP/cosign
+          ci/kit.py sign approved kit "$KREL" "$ARCH" "$GITHUB_SHA"
+          cp -r kit "$RUNNER_TEMP/bad"; cp "kit/BUILD-SHA256SUMS-$ARCH.bundle" "$RUNNER_TEMP/bad/SHA256SUMS-$ARCH.bundle"
+          if ci/kit.py verify approved "$RUNNER_TEMP/bad" "$KREL" "$ARCH"; then echo "a wrong signature was accepted"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: approved
+          path: kit
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+  publish:
+    needs: [kit, approve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write   # the release; this job cannot sign
+    env:
+      KREL: ${{ needs.kit.outputs.krel }}
+      ARCH: ${{ needs.kit.outputs.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with: {name: approved, path: kit}
+      - name: pinned cosign
+        run: ci/get-cosign.sh "$RUNNER_TEMP/cosign"
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: COSIGN=$RUNNER_TEMP/cosign ci/publish.sh kit "$KREL" "$ARCH"

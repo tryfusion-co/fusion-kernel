@@ -1,0 +1,224 @@
+From ddcaed633be97d66cd6cf5d5170993f67883494d Mon Sep 17 00:00:00 2001
+From: Matias Canovas <hello@hinotori.moe>
+Date: Sun, 8 Nov 2026 00:37:44 -0300
+Subject: [PATCH iwl-net 2/3] igc: quiesce the TX queue and wait for the
+ hardware before ring reset
+
+With NAPI disabled around the in-place ring reset (previous patch), two
+problems remain in igc_disable_tx_ring() / igc_disable_rx_ring().
+
+1. Other paths still write the TX ring while it is cleaned.
+
+igc_disable_tx_ring() neither stops the netdev TX queue nor takes its
+lock, so while igc_clean_tx_ring() unmaps the buffers, zeroes
+tx_buffer_info[] and resets next_to_use / next_to_clean:
+
+ - the stack can call igc_xmit_frame_ring() for that queue;
+ - XDP_TX (igc_xdp_xmit_back(), igc_finalize_xdp()), ndo_xdp_xmit
+   (igc_xdp_xmit()) and the FPE verify frame (igc_fpe_xmit_smd_frame())
+   pick a ring by CPU number and take only the queue lock. In
+   igc_xdp_set_prog() the queues are reset one by one, so NAPIs of
+   queues not yet reset still run and can XDP_TX into the ring that is
+   being cleaned.
+
+With only the NAPI order fixed we hit this from the stack's transmit
+path within ~10 s of XDP attach/detach cycles under traffic:
+
+  WARNING: drivers/iommu/dma-iommu.c:1264 at iommu_dma_unmap_phys+0x86/0xb0, CPU#4: xdpcycle/2224
+   dma_unmap_phys
+   igc_clean_tx_ring
+   igc_xdp_set_prog
+   dev_xdp_install
+   bpf_xdp_link_release
+
+Add IGC_RING_FLAG_TX_DISABLED. igc_disable_tx_ring() sets it and stops
+the queue under the queue lock, which also waits for a transmit already
+running on another CPU. The XDP_TX, ndo_xdp_xmit, XSK zero-copy and FPE
+paths check the flag under the same lock and back off.
+igc_configure_tx_ring() clears it, so every (re)configuration starts
+clean, and igc_enable_tx_ring() wakes the queue.
+
+2. The hardware can still DMA after the queue enable bit is cleared.
+
+igc_disable_{rx,tx}_ring_hw() only clear QUEUE_ENABLE and the buffers
+are unmapped right away. The NIC can still be writing RX data or
+reading TX data. With the two fixes above in place the IOMMU still
+reported DMA to IOVAs the driver had just unmapped:
+
+  igc 0000:04:00.0: AMD-Vi: Event logged [IO_PAGE_FAULT domain=0x0010 address=0xcfe8a000 flags=0x0020]
+
+Without an IOMMU, or with a lazy IOVA flush, that DMA can land in
+memory that already belongs to someone else. After clearing the enable
+bit, flush, poll QUEUE_ENABLE until the hardware reports the queue
+stopped (up to ~10-20 ms), then wait 100-200 us more for DMA already in
+flight, as igc_down() does with its flush and sleep after clearing
+RCTL.EN / TCTL.EN. All callers run in process context under RTNL.
+
+Fixes: fc9df2a0b520 ("igc: Enable RX via AF_XDP zero-copy")
+Fixes: 9acf59a752d4 ("igc: Enable TX via AF_XDP zero-copy")
+Fixes: be324b790368 ("igc: Avoid unnecessary link down event in XDP_SETUP_PROG process")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matias Canovas <hello@hinotori.moe>
+---
+ drivers/net/ethernet/intel/igc/igc.h      |  1 +
+ drivers/net/ethernet/intel/igc/igc_main.c | 61 ++++++++++++++++++++++-
+ drivers/net/ethernet/intel/igc/igc_tsn.c  |  5 ++
+ 3 files changed, 66 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/intel/igc/igc.h b/drivers/net/ethernet/intel/igc/igc.h
+index 17f213c..7d893ba 100644
+--- a/drivers/net/ethernet/intel/igc/igc.h
++++ b/drivers/net/ethernet/intel/igc/igc.h
+@@ -724,6 +724,7 @@ enum igc_ring_flags_t {
+ 	IGC_RING_FLAG_AF_XDP_ZC,
+ 	IGC_RING_FLAG_TX_HWTSTAMP,
+ 	IGC_RING_FLAG_RX_ALLOC_FAILED,
++	IGC_RING_FLAG_TX_DISABLED,
+ };
+ 
+ #define ring_uses_large_buffer(ring) \
+diff --git a/drivers/net/ethernet/intel/igc/igc_main.c b/drivers/net/ethernet/intel/igc/igc_main.c
+index 1fb5f3c..f829ff1 100644
+--- a/drivers/net/ethernet/intel/igc/igc_main.c
++++ b/drivers/net/ethernet/intel/igc/igc_main.c
+@@ -741,6 +741,7 @@ static void igc_configure_tx_ring(struct igc_adapter *adapter,
+ 	u32 txdctl = 0;
+ 
+ 	ring->xsk_pool = igc_get_xsk_pool(adapter, ring);
++	clear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);
+ 
+ 	/* disable the queue */
+ 	wr32(IGC_TXDCTL(reg_idx), 0);
+@@ -2500,6 +2501,10 @@ static int igc_xdp_xmit_back(struct igc_adapter *adapter, struct xdp_buff *xdp)
+ 	nq = txring_txq(ring);
+ 
+ 	__netif_tx_lock(nq, cpu);
++	if (unlikely(test_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags))) {
++		__netif_tx_unlock(nq);
++		return -ENETDOWN;
++	}
+ 	/* Avoid transmit queue timeout since we share it with the slow path */
+ 	txq_trans_cond_update(nq);
+ 	res = igc_xdp_init_tx_descriptor(ring, xdpf);
+@@ -2577,7 +2582,8 @@ static void igc_finalize_xdp(struct igc_adapter *adapter, int status)
+ 		nq = txring_txq(ring);
+ 
+ 		__netif_tx_lock(nq, cpu);
+-		igc_flush_tx_descriptors(ring);
++		if (likely(!test_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags)))
++			igc_flush_tx_descriptors(ring);
+ 		__netif_tx_unlock(nq);
+ 	}
+ 
+@@ -3045,6 +3051,11 @@ static void igc_xdp_xmit_zc(struct igc_ring *ring)
+ 
+ 	__netif_tx_lock(nq, cpu);
+ 
++	if (unlikely(test_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags))) {
++		__netif_tx_unlock(nq);
++		return;
++	}
++
+ 	/* Avoid transmit queue timeout since we share it with the slow path */
+ 	txq_trans_cond_update(nq);
+ 
+@@ -6888,6 +6899,11 @@ static int igc_xdp_xmit(struct net_device *dev, int num_frames,
+ 
+ 	__netif_tx_lock(nq, cpu);
+ 
++	if (unlikely(test_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags))) {
++		__netif_tx_unlock(nq);
++		return -ENETDOWN;
++	}
++
+ 	/* Avoid transmit queue timeout since we share it with the slow path */
+ 	txq_trans_cond_update(nq);
+ 
+@@ -7810,9 +7826,35 @@ static void igc_disable_rx_ring_hw(struct igc_ring *ring)
+ 	wr32(IGC_RXDCTL(idx), rxdctl);
+ }
+ 
++/* Clearing the queue enable bit only asks the hardware to stop the queue.
++ * Wait until it reports the queue stopped, and let DMA already in flight
++ * land, before the caller unmaps the ring's buffers. igc_down() does the
++ * same with a flush and a sleep after disabling RCTL/TCTL. Process context.
++ */
++static void igc_wait_ring_hw_stopped(struct igc_ring *ring, u32 reg,
++				     u32 enable)
++{
++	struct igc_hw *hw = &ring->q_vector->adapter->hw;
++	int i;
++
++	wrfl();
++	for (i = 0; i < 100; i++) {
++		if (!(rd32(reg) & enable))
++			break;
++		usleep_range(100, 200);
++	}
++	if (i == 100)
++		netdev_warn_once(ring->netdev,
++				 "queue %u did not stop, cleaning anyway\n",
++				 ring->queue_index);
++	usleep_range(100, 200);
++}
++
+ void igc_disable_rx_ring(struct igc_ring *ring)
+ {
+ 	igc_disable_rx_ring_hw(ring);
++	igc_wait_ring_hw_stopped(ring, IGC_RXDCTL(ring->reg_idx),
++				 IGC_RXDCTL_QUEUE_ENABLE);
+ 	igc_clean_rx_ring(ring);
+ }
+ 
+@@ -7830,7 +7872,22 @@ void igc_enable_rx_ring(struct igc_ring *ring)
+ 
+ void igc_disable_tx_ring(struct igc_ring *ring)
+ {
++	struct netdev_queue *nq = txring_txq(ring);
++
++	/* Keep every transmit path off the ring while it is cleaned. NAPI
++	 * being disabled does not stop the stack (ndo_start_xmit) nor the
++	 * XDP_TX / ndo_xdp_xmit / FPE paths, which pick a ring by CPU and only
++	 * take the queue lock. Taking that lock here also waits for a transmit
++	 * already running on another CPU.
++	 */
++	__netif_tx_lock_bh(nq);
++	set_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);
++	netif_tx_stop_queue(nq);
++	__netif_tx_unlock_bh(nq);
++
+ 	igc_disable_tx_ring_hw(ring);
++	igc_wait_ring_hw_stopped(ring, IGC_TXDCTL(ring->reg_idx),
++				 IGC_TXDCTL_QUEUE_ENABLE);
+ 	igc_clean_tx_ring(ring);
+ }
+ 
+@@ -7838,7 +7895,9 @@ void igc_enable_tx_ring(struct igc_ring *ring)
+ {
+ 	struct igc_adapter *adapter = ring->q_vector->adapter;
+ 
++	/* clears IGC_RING_FLAG_TX_DISABLED */
+ 	igc_configure_tx_ring(adapter, ring);
++	netif_tx_wake_queue(txring_txq(ring));
+ }
+ 
+ /**
+diff --git a/drivers/net/ethernet/intel/igc/igc_tsn.c b/drivers/net/ethernet/intel/igc/igc_tsn.c
+index d23a45a..d06141e 100644
+--- a/drivers/net/ethernet/intel/igc/igc_tsn.c
++++ b/drivers/net/ethernet/intel/igc/igc_tsn.c
+@@ -109,6 +109,11 @@ static int igc_fpe_xmit_smd_frame(struct igc_adapter *adapter,
+ 
+ 	__netif_tx_lock(nq, cpu);
+ 
++	if (unlikely(test_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags))) {
++		err = -ENETDOWN;
++		goto err_free_skb_any;
++	}
++
+ 	err = igc_fpe_init_tx_descriptor(ring, skb, type);
+ 	if (err)
+ 		goto err_free_skb_any;
+-- 
+2.47.3
+
