@@ -7,8 +7,12 @@
 <title>{{html .Path}} - Fusion kernels</title>
 <meta name="description" content="The Linux kernel that Fusion boxes run, for amd64 and arm64, with its source and signatures.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/_web/page.css">
-<script type="module" src="/_web/page.js"></script>
+<link rel="stylesheet" href="/_web/VERSION/page.css">
+<link rel="modulepreload" href="/_web/VERSION/shell.js">
+<link rel="modulepreload" href="/_web/VERSION/line.js">
+<link rel="modulepreload" href="/_web/ghostty-web-0.4.0/ghostty-web.js">
+<link rel="preload" as="fetch" crossorigin href="/_web/ghostty-web-0.4.0/ghostty-vt.wasm">
+<script type="module" src="/_web/VERSION/page.js"></script>
 </head>
 <body>
 <header>

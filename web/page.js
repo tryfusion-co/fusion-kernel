@@ -1,6 +1,6 @@
 // Puts the terminal in front of the list of files. The list is the page: it works without this script, and
 // it stays when anything in here fails.
-import { Ghostty, Terminal, FitAddon } from "./ghostty-web-0.4.0/ghostty-web.js";
+import { Ghostty, Terminal, FitAddon } from "../ghostty-web-0.4.0/ghostty-web.js";
 import { Shell } from "./shell.js";
 import { Line } from "./line.js";
 
@@ -41,7 +41,7 @@ async function text(path, max = 1_000_000) {
 }
 
 async function main() {
-  const ghostty = await Ghostty.load(new URL("./ghostty-web-0.4.0/ghostty-vt.wasm", import.meta.url).href);
+  const ghostty = await Ghostty.load(new URL("../ghostty-web-0.4.0/ghostty-vt.wasm", import.meta.url).href);
   document.body.classList.add("ready");
   const term = new Terminal({
     ghostty, convertEol: true, cursorBlink: false, scrollback: 2_000_000, fontSize: touch ? 13 : 15, disableStdin: touch,

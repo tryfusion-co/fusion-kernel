@@ -17,6 +17,11 @@ put() { install -m 644 "$1" "$2.new" && mv -f "$2.new" "$2"; }   # a visitor see
 for f in "$T"/package/dist/*; do put "$f" "$lib/${f##*/}"; done
 put "$T/package/ghostty-vt.wasm" "$lib/ghostty-vt.wasm"
 put "$T/package/LICENSE" "$lib/LICENSE"
-for f in shell.js line.js page.js page.css; do put "$here/$f" "$to/static/$f"; done
-put "$here/listing.html" "$to/listing.html"   # last: it names all the others
+# Our own files go in a folder named after what is in them, so that no cache mixes old and new ones.
+mine=(shell.js line.js page.js page.css)
+own=$(cd "$here" && cat "${mine[@]}" | sha256sum | cut -c1-12)
+mkdir -p "$to/static/$own"
+for f in "${mine[@]}"; do put "$here/$f" "$to/static/$own/$f"; done
+sed "s|/_web/VERSION/|/_web/$own/|" "$here/listing.html" > "$T/listing.html"
+put "$T/listing.html" "$to/listing.html"   # last: it names all the others
 echo "web: installed in $to"

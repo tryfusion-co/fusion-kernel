@@ -26,7 +26,7 @@ is what you see; screen readers always have it, and "Plain list" shows it to eve
 handle_path /_web/* {
 	root * /srv/kernel-web/static
 	encode
-	header Cache-Control "no-cache"
+	header Cache-Control "public, max-age=31536000, immutable"
 	file_server
 }
 handle {
@@ -38,7 +38,8 @@ handle {
 ```
 
 The cache rules of [`mirror/`](../mirror/README.md) go inside the second `handle`. Run `install.sh` again to update; Caddy
-needs no restart for that.
+needs no restart for that. Each version of our files has its own folder under `/_web/`, so they may be kept for a year;
+old folders may be removed by hand.
 
 ## What ghostty-web 0.4.0 does not do
 
