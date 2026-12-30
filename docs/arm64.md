@@ -4,7 +4,7 @@ The arm64 kernel comes from Debian's general config. It is meant for machines th
 and GRUB** and describe themselves with ACPI: Ampere servers and virtual machines. It stays a candidate
 until a stress run on such a machine passes.
 
-It carries the same three `igc` patches. The driver has no code of its own for any architecture, so they
+It carries the same `igc` patches. The driver has no code of its own for any architecture, so they
 apply unchanged.
 
 ## Banana Pi R4 Lite: not supported

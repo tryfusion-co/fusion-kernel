@@ -9,8 +9,8 @@ repo once the stable release we build contains it.
 
 | | |
 |---|---|
-| Release built from this tree | [`VERSION`](VERSION) (`7.3.11-fusion1` = Linux 7.3.11, our revision 1) |
-| Patches | [`patches/series`](patches/series): three fixes for ring resets in the `igc` driver (Intel i225/i226) when XDP programs or AF_XDP sockets come and go. Each patch explains its bug. |
+| Release built from this tree | [`VERSION`](VERSION) (`7.3.11-fusion2` = Linux 7.3.11, our revision 2) |
+| Patches | [`patches/series`](patches/series): seven fixes for ring resets in the `igc` driver (Intel i225/i226) when XDP programs or AF_XDP sockets come and go. Each patch explains its bug. |
 | Config | one per architecture: [`config/`](config/README.md) |
 | Architectures | amd64: in use. arm64: machines with UEFI and ACPI only; [what small boards still need](docs/arm64.md) |
 
@@ -76,7 +76,8 @@ build still fetches kernel.org's signed list of checksums.
    to patches or config without a new `VERSION` builds nothing.
 2. **Test.** Get it with `gh run download RUN -n candidate-KREL-ARCH`. A person runs the stress test on
    **that image**, on a real machine of that architecture with an i226 port: 5000 cycles of attaching and
-   detaching XDP and AF_XDP under traffic, with no warning, no IOMMU fault and no TX timeout. They keep the
+   detaching XDP and AF_XDP under traffic, with no warning, no adapter reset, no IOMMU fault
+   and no TX timeout. They keep the
    evidence (logs, traces, how the machine was set up) and write the `stress-pass` file, each line once:
 
    ```

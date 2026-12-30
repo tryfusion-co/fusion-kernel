@@ -14,4 +14,5 @@ df -h / | tail -1
 V=$(cut -d- -f1 VERSION)
 du -sm build | cut -f1 | sed 's/$/ MB in the build tree/'
 ci/container.sh --run tests/build-gates.sh "build/$V"
+ci/container.sh --run tests/igc-rings.sh "build/$V/linux-$V"
 ci/make-candidate.sh "build/$V" "$1"
