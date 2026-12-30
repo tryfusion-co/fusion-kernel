@@ -18,7 +18,7 @@ bad_tar() { cp --remove-destination "$D/linux-$V.tar.xz" "$N/w/$V/"; printf x >>
 bad_sig() { rm "$N/w/$V/linux-$V.tar.sign"; echo x > "$N/w/$V/linux-$V.tar.sign"; }
 no_sum_key() { sed -i '/^checksums/s/B8868C80/00000000/' "$N/r/keys/FINGERPRINTS"; }
 no_tar_key() { sed -i '/^tarball/s/647F2865/00000000/' "$N/r/keys/FINGERPRINTS"; }
-twice() { printf 0001-igc-disable-NAPI-before-ring-reset.patch >> "$N/r/patches/series"; }
+twice() { printf %s "$(tail -1 "$N/r/patches/series")" >> "$N/r/patches/series"; }   # the last one, on a line that nobody ended
 theirs() { mkdir -p "$N/w/$V/linux-$V/certs"; echo mine > "$N/w/$V/linux-$V/certs/signing_key.pem"; }
 misfit() { sed -i 's/need_update = !!adapter/need_update = !adapter/' "$N/r/patches/"0001-*.patch; }
 { gate 0 "good" "patches apply|series applies" none; gate 2 "a tree of another run" "use --clean" theirs; end; } > "$T.1" 2>&1 & a=$!
