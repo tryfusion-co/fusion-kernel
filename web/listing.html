@@ -1,0 +1,40 @@
+{{- .RespHeader.Set "Content-Security-Policy" "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>{{html .Path}} - Fusion kernels</title>
+<meta name="description" content="The Linux kernel that Fusion boxes run, for amd64 and arm64, with its source and signatures.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/_web/page.css">
+<script type="module" src="/_web/page.js"></script>
+</head>
+<body>
+<header>
+<h1>Fusion kernels</h1>
+<a href="https://github.com/tryfusion-co/fusion-kernel">Source</a>
+<button id="toggle" type="button" hidden>Plain list</button>
+</header>
+<main>
+<section id="term" aria-label="Terminal">
+<div id="screen"></div>
+<form id="ask" hidden><input id="line" aria-label="Command" placeholder="Type a command, for example help" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="go"><button>Run</button></form>
+</section>
+<section id="list">
+<h2>Files in {{html .Path}}</h2>
+<table id="files">
+<thead><tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Date</th></tr></thead>
+<tbody>
+{{- if .CanGoUp}}
+<tr><td><a href="../">../</a></td><td></td><td></td></tr>
+{{- end}}
+{{- range .Items}}
+<tr><td><a href="{{html .URL}}" data-name="{{html .Name}}" data-dir="{{.IsDir}}" data-size="{{.Size}}">{{html .Name}}</a></td><td>{{if not .IsDir}}{{.HumanSize}}{{end}}</td><td>{{.HumanModTime "2006-01-02"}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+</main>
+</body>
+</html>

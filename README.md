@@ -54,7 +54,8 @@ has the exact list; a release with a file more or less is refused.
 **Our own host** gives out the same files under the same names, each architecture in its own folder:
 `https://kernel.tryfusion.co/KREL/ARCH/<file>`, and `https://kernel.tryfusion.co/LATEST-ARCH`, a hint that
 nobody signs: no box moves because of it. The host fetches approved kernels from GitHub by itself after the
-same checks as below ([`mirror/`](mirror/README.md)). Nothing published there is changed or removed. No file
+same checks as below ([`mirror/`](mirror/README.md)). Its page is a terminal in the browser
+([`web/`](web/README.md)); the addresses are plain files. Nothing published there is changed or removed. No file
 is over 500 MB, as the cache in front of the host keeps nothing over 512 MB.
 
 A box takes only its own architecture. The signer is the same for both, so the name of the list is not
@@ -172,4 +173,4 @@ A fix for the kernel itself should go to the kernel's own mailing lists.
 - `patches/`, `config/*.config`, and every kernel binary and tarball we give out: GPL-2.0-only
   ([`LICENSE`](LICENSE)), as Linux itself. The patches belong to the authors named in them.
 - `keys/`: the public keys of kernel.org's signers, copied from kernel.org.
-- Everything else (`build.sh`, `ci/`, `tests/`, `mirror/`, `docs/`, the workflows, the texts): GPL-2.0-only.
+- Everything else (`build.sh`, `ci/`, `tests/`, `mirror/`, `web/`, `docs/`, the workflows, the texts): GPL-2.0-only.
