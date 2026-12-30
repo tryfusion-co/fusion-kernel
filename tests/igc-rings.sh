@@ -11,7 +11,7 @@ FN="igc_disable_tx_ring_hw igc_disable_rx_ring_hw igc_wait_ring_hw_stopped igc_s
  igc_disable_rx_ring igc_disable_tx_ring igc_configure_tx_ring igc_configure_tx igc_enable_rx_ring igc_enable_tx_ring
  igc_free_tx_resources igc_free_all_tx_resources igc_clean_all_tx_rings igc_clean_all_rx_rings
  igc_disable_all_tx_rings_hw igc_set_queue_napi igc_up igc_down igc_rd32 igc_get_tx_ring igc_flush_tx_descriptors
- igc_xdp_xmit"
+ igc_xdp_xmit igc_clean_tx_irq"
 try() { # try DIR: build the driver in DIR with the stand-in and run it
   local d=$1 f; mkdir "$d/t"; cp "$R/tests/igc-rings.c" "$d/igc_regs.h" "$d/igc_xdp.c" "$d/t/"
   grep -E '^#define IGC_[RT]XDCTL_' "$d/igc.h" > "$d/t/igc_dctl.h"
@@ -45,8 +45,16 @@ plant "a queue that does not stop is no error" igc_main.c '("return -ETIMEDOUT;"
 plant "no napi_enable before igc_down" igc_xdp.c '("while (i-- > first)", "while (0)")' "waits forever"
 plant "a ring is cleaned before all have stopped" igc_xdp.c '("err = igc_stop_tx_ring(adapter->tx_ring[i]);", "err = igc_stop_tx_ring(adapter->tx_ring[i]);\n\t\tif (!err)\n\t\t\tigc_clean_rx_ring(adapter->rx_ring[i]);")' "empty ring"
 plant "always a reset" igc_xdp.c '("if (!err) {\n\t\tfor", "if (0) {\n\t\tfor")' "without need"
-plant "a card that is gone is waited for" igc_main.c '(" || IGC_REMOVED(hw->hw_addr)", "")' "waits for it"
+plant "a card that is gone is waited for" igc_main.c '(" ||\n\t\t    IGC_REMOVED(READ_ONCE(hw->hw_addr))", "")' "waits for it"
 plant "descriptors freed all the same" igc_main.c '("\t\ttx_ring->desc = NULL;\n\t}", "\t}")' "descriptors freed while"
 plant "the flag goes first" igc_main.c '("\t/* disable the queue */\n\twr32(IGC_TXDCTL", "\tclear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);\n\twr32(IGC_TXDCTL")' "behind the tail"
+plant "the flag goes before the queue is on" igc_main.c '("\t/* disable the queue */\n\twr32(IGC_TXDCTL", "\tclear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);\n\twr32(IGC_TXDCTL")' "tail of a queue that is off is written"
 plant "the flag stays" igc_main.c '("clear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);", "")' "after the next open"
+plant "the send ring's own NAPI is forgotten" igc_xdp.c '("if (adapter->tx_ring[i]->q_vector == adapter->rx_ring[i]->q_vector)", "if (1)")' "separate vectors.*send buffers freed while the NAPI runs"
+plant "a shared NAPI is taken twice" igc_xdp.c '("if (adapter->tx_ring[i]->q_vector == adapter->rx_ring[i]->q_vector)", "if (0)")' "shared vectors.*waits forever"
+plant "the send ring's own NAPI is not enabled for igc_down" igc_xdp.c '("while (i-- > first)\n\t\tigc_xdp_napi_enable(adapter, i);", "while (i-- > first)\n\t\tnapi_enable(igc_xdp_rx_napi(adapter, i));")' "separate vectors.*waits forever"
+plant "the send ring's own NAPI is not kicked" igc_xdp.c '("if (tx_napi)\n\t\tnapi_schedule(tx_napi);", "")' "separate vectors.*not kicked"
+plant "no read back before the flag" igc_main.c '("\t */\n\twrfl();\n\n\t/* Only now", "\t */\n\n\t/* Only now")' "setup is under way"
+plant "the pool is unmapped when the wakeup fails" igc_xdp.c '("igc_xdp_start_queues(adapter, queue_id, queue_id + 1, down);", "igc_xdp_start_queues(adapter, queue_id, queue_id + 1, down);\n\tif (needs_reset && igc_xsk_wakeup(ndev, queue_id, XDP_WAKEUP_RX)) {\n\t\txsk_pool_dma_unmap(pool, IGC_RX_DMA_ATTR);\n\t\treturn -ENETDOWN;\n\t}")' "removal begins: pool unmapped while its queue runs"
+plant "a poll wakes a closed queue" igc_main.c '("\t\t    !test_bit(IGC_RING_FLAG_TX_DISABLED, &tx_ring->flags) &&\n", "")' "closed queue is woken"
 end

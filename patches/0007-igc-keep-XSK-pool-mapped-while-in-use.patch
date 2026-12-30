@@ -1,0 +1,54 @@
+From be067e3d53a04fc4fb69d8341bd05e5a232a739c Mon Sep 17 00:00:00 2001
+From: Matias Canovas <hello@hinotori.moe>
+Date: Wed, 30 Dec 2026 12:59:01 -0300
+Subject: [PATCH iwl-net 4/4] igc: do not unmap an XSK pool that is in use when
+ the wakeup fails
+
+igc_xdp_enable_pool() ends with igc_xsk_wakeup(). If that fails, it
+unmaps the pool and returns the error, and the caller frees the pool.
+But by then the rings use the pool, the queue runs, and NAPI is enabled.
+
+igc_xsk_wakeup() can fail there: igc_remove() sets __IGC_DOWN without
+holding RTNL, before it calls unregister_netdev().
+
+The wakeup is there to get one RX poll, by a software interrupt.
+igc_xdp_kick_napi() has already scheduled that poll directly. So drop
+the wakeup, and with it the error path. If the device is on its way out,
+the pool is taken off again as any other one, when the interface is
+unregistered.
+
+Fixes: fc9df2a0b520 ("igc: Enable RX via AF_XDP zero-copy")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matias Canovas <hello@hinotori.moe>
+---
+ drivers/net/ethernet/intel/igc/igc_xdp.c | 12 ++++--------
+ 1 file changed, 4 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/igc/igc_xdp.c b/drivers/net/ethernet/intel/igc/igc_xdp.c
+index 2970365..1543bbe 100644
+--- a/drivers/net/ethernet/intel/igc/igc_xdp.c
++++ b/drivers/net/ethernet/intel/igc/igc_xdp.c
+@@ -211,16 +211,12 @@ static int igc_xdp_enable_pool(struct igc_adapter *adapter,
+ 	set_bit(IGC_RING_FLAG_AF_XDP_ZC, &rx_ring->flags);
+ 	set_bit(IGC_RING_FLAG_AF_XDP_ZC, &tx_ring->flags);
+ 
+-	if (needs_reset) {
++	/* This also runs one Rx poll, so there is no need for a wakeup. From
++	 * here on the queue uses the pool: nothing below may fail.
++	 */
++	if (needs_reset)
+ 		igc_xdp_start_queues(adapter, queue_id, queue_id + 1, down);
+ 
+-		err = igc_xsk_wakeup(ndev, queue_id, XDP_WAKEUP_RX);
+-		if (err) {
+-			xsk_pool_dma_unmap(pool, IGC_RX_DMA_ATTR);
+-			return err;
+-		}
+-	}
+-
+ 	return 0;
+ }
+ 
+-- 
+2.47.3
+

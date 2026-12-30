@@ -1,0 +1,132 @@
+From be10064effeff68a1d8c3b88821901efe9c32205 Mon Sep 17 00:00:00 2001
+From: Matias Canovas <hello@hinotori.moe>
+Date: Wed, 30 Dec 2026 12:59:01 -0300
+Subject: [PATCH iwl-net 3/4] igc: also disable the NAPI of the TX ring for XDP
+ and XSK changes
+
+The XDP and XSK paths disable only the NAPI of the RX ring's vector
+while they clean and set up a queue pair. That is enough when both rings
+share a vector. But igc_set_flag_queue_pairs() gives each ring a vector
+of its own when there are one or two queues: on a machine with one or
+two CPUs, or after "ethtool -L <dev> combined 2".
+
+The NAPI of the TX ring then runs all the time. igc_clean_tx_irq() can
+complete packets while igc_clean_tx_ring() frees the same ones, and both
+unmap and free them. It also uses the XSK pool of the ring, which
+igc_xdp_disable_pool() is about to unmap.
+
+Disable, enable and kick that NAPI too when it is another one, also when
+a queue did not stop and igc_down() takes over.
+
+Fixes: fc9df2a0b520 ("igc: Enable RX via AF_XDP zero-copy")
+Fixes: 9acf59a752d4 ("igc: Enable TX via AF_XDP zero-copy")
+Fixes: be324b790368 ("igc: Avoid unnecessary link down event in XDP_SETUP_PROG process")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matias Canovas <hello@hinotori.moe>
+---
+ drivers/net/ethernet/intel/igc/igc_xdp.c | 55 +++++++++++++++++++++---
+ 1 file changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/igc/igc_xdp.c b/drivers/net/ethernet/intel/igc/igc_xdp.c
+index 677fb46..2970365 100644
+--- a/drivers/net/ethernet/intel/igc/igc_xdp.c
++++ b/drivers/net/ethernet/intel/igc/igc_xdp.c
+@@ -7,6 +7,44 @@
+ #include "igc.h"
+ #include "igc_xdp.h"
+ 
++/* The Rx and Tx ring of a queue pair share one NAPI, or, with few queues, have
++ * one each: see igc_set_flag_queue_pairs(). Both kinds clean the rings, so the
++ * three functions below act on both NAPIs, but only once on a shared one.
++ */
++static struct napi_struct *igc_xdp_rx_napi(struct igc_adapter *adapter,
++					   unsigned int i)
++{
++	return &adapter->rx_ring[i]->q_vector->napi;
++}
++
++/* Return: the NAPI of the Tx ring, or NULL if it is that of the Rx ring. */
++static struct napi_struct *igc_xdp_tx_napi(struct igc_adapter *adapter,
++					   unsigned int i)
++{
++	if (adapter->tx_ring[i]->q_vector == adapter->rx_ring[i]->q_vector)
++		return NULL;
++
++	return &adapter->tx_ring[i]->q_vector->napi;
++}
++
++static void igc_xdp_napi_disable(struct igc_adapter *adapter, unsigned int i)
++{
++	struct napi_struct *tx_napi = igc_xdp_tx_napi(adapter, i);
++
++	napi_disable(igc_xdp_rx_napi(adapter, i));
++	if (tx_napi)
++		napi_disable(tx_napi);
++}
++
++static void igc_xdp_napi_enable(struct igc_adapter *adapter, unsigned int i)
++{
++	struct napi_struct *tx_napi = igc_xdp_tx_napi(adapter, i);
++
++	napi_enable(igc_xdp_rx_napi(adapter, i));
++	if (tx_napi)
++		napi_enable(tx_napi);
++}
++
+ /* An interrupt that fires while a queue's NAPI is disabled is dropped by
+  * napi_schedule_irqoff() in igc_msix_ring(), and its MSI-X vector stays
+  * auto-masked (EIAM) until a poll completes and igc_ring_irq_enable()
+@@ -15,10 +53,14 @@
+  * the vector. Otherwise the queue can stop completing TX until the netdev
+  * watchdog resets the adapter.
+  */
+-static void igc_xdp_kick_napi(struct napi_struct *napi)
++static void igc_xdp_kick_napi(struct igc_adapter *adapter, unsigned int i)
+ {
++	struct napi_struct *tx_napi = igc_xdp_tx_napi(adapter, i);
++
+ 	local_bh_disable();
+-	napi_schedule(napi);
++	napi_schedule(igc_xdp_rx_napi(adapter, i));
++	if (tx_napi)
++		napi_schedule(tx_napi);
+ 	local_bh_enable();
+ }
+ 
+@@ -39,8 +81,7 @@ static bool igc_xdp_stop_queues(struct igc_adapter *adapter,
+ 	int err = 0;
+ 
+ 	for (i = first; i < end && !err; i++) {
+-		/* Rx and Tx rings share the same napi context. */
+-		napi_disable(&adapter->rx_ring[i]->q_vector->napi);
++		igc_xdp_napi_disable(adapter, i);
+ 		err = igc_stop_rx_ring(adapter->rx_ring[i]);
+ 		if (!err)
+ 			err = igc_stop_tx_ring(adapter->tx_ring[i]);
+@@ -61,7 +102,7 @@ static bool igc_xdp_stop_queues(struct igc_adapter *adapter,
+ 	 * disabled already.
+ 	 */
+ 	while (i-- > first)
+-		napi_enable(&adapter->rx_ring[i]->q_vector->napi);
++		igc_xdp_napi_enable(adapter, i);
+ 
+ 	while (test_and_set_bit(__IGC_RESETTING, &adapter->state))
+ 		usleep_range(1000, 2000);
+@@ -84,12 +125,12 @@ static void igc_xdp_start_queues(struct igc_adapter *adapter,
+ 		for (i = first; i < end; i++) {
+ 			igc_enable_tx_ring(adapter->tx_ring[i]);
+ 			igc_enable_rx_ring(adapter->rx_ring[i]);
+-			napi_enable(&adapter->rx_ring[i]->q_vector->napi);
++			igc_xdp_napi_enable(adapter, i);
+ 		}
+ 	}
+ 
+ 	for (i = first; i < end; i++)
+-		igc_xdp_kick_napi(&adapter->rx_ring[i]->q_vector->napi);
++		igc_xdp_kick_napi(adapter, i);
+ }
+ 
+ int igc_xdp_set_prog(struct igc_adapter *adapter, struct bpf_prog *prog,
+-- 
+2.47.3
+

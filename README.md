@@ -10,7 +10,7 @@ repo once the stable release we build contains it.
 | | |
 |---|---|
 | Release built from this tree | [`VERSION`](VERSION) (`7.3.11-fusion2` = Linux 7.3.11, our revision 2) |
-| Patches | [`patches/series`](patches/series): five fixes for ring resets in the `igc` driver (Intel i225/i226) when XDP programs or AF_XDP sockets come and go. Each patch explains its bug. |
+| Patches | [`patches/series`](patches/series): seven fixes for ring resets in the `igc` driver (Intel i225/i226) when XDP programs or AF_XDP sockets come and go. Each patch explains its bug. |
 | Config | one per architecture: [`config/`](config/README.md) |
 | Architectures | amd64: in use. arm64: machines with UEFI and ACPI only; [what small boards still need](docs/arm64.md) |
 

@@ -7,4 +7,4 @@
 # An ID never changes meaning. If a fix turns out to be incomplete, the corrected one gets a
 # new ID (igc-xdp-ring-reset-2) and software asks for that.
 igc-xdp-ring-reset 0001-igc-disable-NAPI-before-ring-reset.patch 0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch 0003-igc-re-arm-queue-interrupt-after-ring-reset.patch
-igc-xdp-ring-reset-2 0001-igc-disable-NAPI-before-ring-reset.patch 0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch 0003-igc-re-arm-queue-interrupt-after-ring-reset.patch 0004-igc-reset-adapter-when-queue-does-not-stop.patch 0005-igc-open-TX-ring-to-other-CPUs-only-after-setup.patch
+igc-xdp-ring-reset-2 0001-igc-disable-NAPI-before-ring-reset.patch 0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch 0003-igc-re-arm-queue-interrupt-after-ring-reset.patch 0004-igc-reset-adapter-when-queue-does-not-stop.patch 0005-igc-open-TX-ring-to-other-CPUs-only-after-setup.patch 0006-igc-disable-NAPI-of-TX-ring-too.patch 0007-igc-keep-XSK-pool-mapped-while-in-use.patch

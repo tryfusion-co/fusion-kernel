@@ -1,7 +1,7 @@
-From fb30d0667f9dc8a86fc41bee54f735c0d610a0bb Mon Sep 17 00:00:00 2001
+From 981f3ef7dbee4ea270163a06d81e16b2bca9f672 Mon Sep 17 00:00:00 2001
 From: Matias Canovas <hello@hinotori.moe>
 Date: Wed, 30 Dec 2026 11:15:47 -0300
-Subject: [PATCH iwl-net 2/2] igc: let other CPUs use a TX ring only after it
+Subject: [PATCH iwl-net 2/4] igc: let other CPUs use a TX ring only after it
  is set up
 
 igc_configure_tx_ring() clears IGC_RING_FLAG_TX_DISABLED at its start,
@@ -25,9 +25,14 @@ may in the end reset the adapter.
 clear_bit() also orders nothing: on a weakly ordered machine the other
 CPU may see the flag clear before it sees the cleaned ring.
 
-Clear the flag as the last step, under the queue lock. This stays in
-igc_configure_tx_ring() because igc_configure() needs it too:
-igc_free_tx_resources() leaves the flag set when the interface is
+Clear the flag as the last step, under the queue lock. Before that, read
+a register back: the register writes are posted and made outside the
+lock, so nothing else keeps another CPU's tail write behind them. (This
+does not wait until the queue reports that it is enabled; the driver
+never did.)
+
+This stays in igc_configure_tx_ring() because igc_configure() needs it
+too: igc_free_tx_resources() leaves the flag set when the interface is
 closed, and the next open must clear it.
 
 Fixes: 9acf59a752d4 ("igc: Enable TX via AF_XDP zero-copy")
@@ -35,14 +40,14 @@ Fixes: be324b790368 ("igc: Avoid unnecessary link down event in XDP_SETUP_PROG p
 Cc: stable@vger.kernel.org
 Signed-off-by: Matias Canovas <hello@hinotori.moe>
 ---
- drivers/net/ethernet/intel/igc/igc_main.c | 10 +++++++++-
- 1 file changed, 9 insertions(+), 1 deletion(-)
+ drivers/net/ethernet/intel/igc/igc_main.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/ethernet/intel/igc/igc_main.c b/drivers/net/ethernet/intel/igc/igc_main.c
-index 0d20625..36edb0a 100644
+index 8bab94a..ede22d6 100644
 --- a/drivers/net/ethernet/intel/igc/igc_main.c
 +++ b/drivers/net/ethernet/intel/igc/igc_main.c
-@@ -749,13 +749,13 @@ static void igc_configure_rx(struct igc_adapter *adapter)
+@@ -750,13 +750,13 @@ static void igc_configure_rx(struct igc_adapter *adapter)
  static void igc_configure_tx_ring(struct igc_adapter *adapter,
  				  struct igc_ring *ring)
  {
@@ -57,10 +62,17 @@ index 0d20625..36edb0a 100644
  
  	/* disable the queue */
  	wr32(IGC_TXDCTL(reg_idx), 0);
-@@ -775,6 +775,14 @@ static void igc_configure_tx_ring(struct igc_adapter *adapter,
+@@ -776,6 +776,21 @@ static void igc_configure_tx_ring(struct igc_adapter *adapter,
  		  IGC_TXDCTL_WTHRESH(16) | IGC_TXDCTL_QUEUE_ENABLE;
  
  	wr32(IGC_TXDCTL(reg_idx), txdctl);
++
++	/* The writes above are posted, and made without the queue lock. So
++	 * another CPU's write of the tail could still reach the device before
++	 * them, and be undone by the 0 written here. The read returns only
++	 * after they have all arrived.
++	 */
++	wrfl();
 +
 +	/* Only now may other CPUs use the ring: a packet queued earlier would
 +	 * be lost when the tail is set to 0 above. The lock makes sure that

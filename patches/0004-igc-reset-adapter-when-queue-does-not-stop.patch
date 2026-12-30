@@ -1,7 +1,7 @@
-From 13885646119c6d33e381d9b4e5b1081823bcd210 Mon Sep 17 00:00:00 2001
+From e23ba19b45bcf7f6c6c0611bf7ced8ec121faf29 Mon Sep 17 00:00:00 2001
 From: Matias Canovas <hello@hinotori.moe>
 Date: Wed, 30 Dec 2026 11:15:47 -0300
-Subject: [PATCH iwl-net 1/2] igc: reset the adapter when a queue does not stop
+Subject: [PATCH iwl-net 1/4] igc: reset the adapter when a queue does not stop
 
 igc_wait_ring_hw_stopped() gives a queue 10-20 ms to stop. If the queue
 enable bit is still set after that, it warns, and its callers free the
@@ -16,7 +16,7 @@ program or the pool. igc_down() turns off the receive and transmit units
 and bus mastering and resets the MAC before it frees any buffer. This
 costs a link flap, so do it only when a queue does not stop.
 
-Two details matter:
+Three details matter:
 
  - igc_down() calls napi_disable() for every queue, and napi_disable()
    waits forever for a NAPI that is already disabled. So enable ours
@@ -25,15 +25,20 @@ Two details matter:
  - NAPI then runs until igc_down() disables it, so no ring may have been
    cleaned by then. Stop all queues before cleaning the first one.
 
+ - That NAPI may complete packets sent before. It must not wake a TX queue
+   whose ring is disabled, as the stack does not test the flag. The queue
+   is woken when the ring is set up again, by igc_enable_tx_ring() or
+   igc_up().
+
 The three callers now need the same steps, so put them in
 igc_xdp_stop_queues() and igc_xdp_start_queues().
 
 The reset cannot be left to adapter->reset_task: it would run after the
 caller has unmapped the pool.
 
-igc_free_tx_resources() stops the queue too. The interface is down there
-and the MAC has been reset, so this should not fail. If it does, leak
-the descriptor ring rather than free it.
+igc_free_tx_resources() stops the queue too, after the MAC reset of
+igc_down() or in an igc_open() that failed. If the queue does not stop
+there, leak the descriptor ring rather than free it.
 
 A device that is gone from the bus reads as all ones, so its queues
 never look stopped. It does no DMA either: do not wait for it, and clean
@@ -46,9 +51,9 @@ Cc: stable@vger.kernel.org
 Signed-off-by: Matias Canovas <hello@hinotori.moe>
 ---
  drivers/net/ethernet/intel/igc/igc.h      |   6 +-
- drivers/net/ethernet/intel/igc/igc_main.c |  62 +++++++----
+ drivers/net/ethernet/intel/igc/igc_main.c |  65 +++++++----
  drivers/net/ethernet/intel/igc/igc_xdp.c  | 127 ++++++++++++++--------
- 3 files changed, 129 insertions(+), 66 deletions(-)
+ 3 files changed, 132 insertions(+), 66 deletions(-)
 
 diff --git a/drivers/net/ethernet/intel/igc/igc.h b/drivers/net/ethernet/intel/igc/igc.h
 index 7d893ba..b17c5f5 100644
@@ -69,7 +74,7 @@ index 7d893ba..b17c5f5 100644
  int igc_xsk_wakeup(struct net_device *dev, u32 queue_id, u32 flags);
  
 diff --git a/drivers/net/ethernet/intel/igc/igc_main.c b/drivers/net/ethernet/intel/igc/igc_main.c
-index 7587fb2..0d20625 100644
+index 7587fb2..8bab94a 100644
 --- a/drivers/net/ethernet/intel/igc/igc_main.c
 +++ b/drivers/net/ethernet/intel/igc/igc_main.c
 @@ -191,7 +191,7 @@ static void igc_unmap_tx_buffer(struct device *dev, struct igc_tx_buffer *buf)
@@ -81,7 +86,7 @@ index 7587fb2..0d20625 100644
  {
  	u16 i = tx_ring->next_to_clean;
  	struct igc_tx_buffer *tx_buffer = &tx_ring->tx_buffer_info[i];
-@@ -281,11 +281,25 @@ static void igc_clean_tx_ring(struct igc_ring *tx_ring)
+@@ -281,11 +281,26 @@ static void igc_clean_tx_ring(struct igc_ring *tx_ring)
   */
  void igc_free_tx_resources(struct igc_ring *tx_ring)
  {
@@ -95,8 +100,9 @@ index 7587fb2..0d20625 100644
  	tx_ring->tx_buffer_info = NULL;
  
 +	if (err) {
-+		/* The interface is down, so the MAC reset in igc_down() did
-+		 * not stop the queue either. Leak the descriptors: the
++		/* Either not even the MAC reset in igc_down() stopped the
++		 * queue, or this is an igc_open() that failed, which resets
++		 * the MAC only after this. Leak the descriptors: the
 +		 * hardware may still access them.
 +		 */
 +		netdev_err(tx_ring->netdev,
@@ -108,7 +114,7 @@ index 7587fb2..0d20625 100644
  	/* if not set, then don't free */
  	if (!tx_ring->desc)
  		return;
-@@ -466,7 +480,7 @@ static void igc_clean_rx_ring_xsk_pool(struct igc_ring *ring)
+@@ -466,7 +481,7 @@ static void igc_clean_rx_ring_xsk_pool(struct igc_ring *ring)
   * igc_clean_rx_ring - Free Rx Buffers per Queue
   * @ring: ring to free buffers from
   */
@@ -117,7 +123,15 @@ index 7587fb2..0d20625 100644
  {
  	if (ring->xsk_pool)
  		igc_clean_rx_ring_xsk_pool(ring);
-@@ -7829,32 +7843,36 @@ static void igc_disable_rx_ring_hw(struct igc_ring *ring)
+@@ -3309,6 +3324,7 @@ static bool igc_clean_tx_irq(struct igc_q_vector *q_vector, int napi_budget)
+ 		smp_mb();
+ 		if (__netif_subqueue_stopped(tx_ring->netdev,
+ 					     tx_ring->queue_index) &&
++		    !test_bit(IGC_RING_FLAG_TX_DISABLED, &tx_ring->flags) &&
+ 		    !(test_bit(__IGC_DOWN, &adapter->state))) {
+ 			netif_wake_subqueue(tx_ring->netdev,
+ 					    tx_ring->queue_index);
+@@ -7829,32 +7845,37 @@ static void igc_disable_rx_ring_hw(struct igc_ring *ring)
   * Wait until it reports the queue stopped, and let DMA already in flight
   * land, before the caller unmaps the ring's buffers. igc_down() does the
   * same with a flush and a sleep after disabling RCTL/TCTL. Process context.
@@ -137,7 +151,8 @@ index 7587fb2..0d20625 100644
  	for (i = 0; i < 100; i++) {
 -		if (!(rd32(reg) & enable))
 -			break;
-+		if (!(rd32(reg) & enable) || IGC_REMOVED(hw->hw_addr)) {
++		if (!(rd32(reg) & enable) ||
++		    IGC_REMOVED(READ_ONCE(hw->hw_addr))) {
 +			usleep_range(100, 200);
 +			return 0;
 +		}
@@ -167,7 +182,7 @@ index 7587fb2..0d20625 100644
  }
  
  void igc_enable_rx_ring(struct igc_ring *ring)
-@@ -7869,11 +7887,14 @@ void igc_enable_rx_ring(struct igc_ring *ring)
+@@ -7869,11 +7890,14 @@ void igc_enable_rx_ring(struct igc_ring *ring)
  		igc_alloc_rx_buffers(ring, igc_desc_unused(ring));
  }
  
@@ -184,7 +199,7 @@ index 7587fb2..0d20625 100644
  	 * being disabled does not stop the stack (ndo_start_xmit) nor the
  	 * XDP_TX / ndo_xdp_xmit / FPE paths, which pick a ring by CPU and only
  	 * take the queue lock. Taking that lock here also waits for a transmit
-@@ -7885,9 +7906,8 @@ void igc_disable_tx_ring(struct igc_ring *ring)
+@@ -7885,9 +7909,8 @@ void igc_disable_tx_ring(struct igc_ring *ring)
  	__netif_tx_unlock_bh(nq);
  
  	igc_disable_tx_ring_hw(ring);
@@ -197,7 +212,7 @@ index 7587fb2..0d20625 100644
  
  void igc_enable_tx_ring(struct igc_ring *ring)
 diff --git a/drivers/net/ethernet/intel/igc/igc_xdp.c b/drivers/net/ethernet/intel/igc/igc_xdp.c
-index 7436153..ba94b5c 100644
+index 7436153..677fb46 100644
 --- a/drivers/net/ethernet/intel/igc/igc_xdp.c
 +++ b/drivers/net/ethernet/intel/igc/igc_xdp.c
 @@ -22,6 +22,76 @@ static void igc_xdp_kick_napi(struct napi_struct *napi)
@@ -262,14 +277,14 @@ index 7436153..ba94b5c 100644
 +	if (down) {
 +		igc_up(adapter);
 +		clear_bit(__IGC_RESETTING, &adapter->state);
-+		return;
++	} else {
++		for (i = first; i < end; i++) {
++			igc_enable_tx_ring(adapter->tx_ring[i]);
++			igc_enable_rx_ring(adapter->rx_ring[i]);
++			napi_enable(&adapter->rx_ring[i]->q_vector->napi);
++		}
 +	}
 +
-+	for (i = first; i < end; i++) {
-+		igc_enable_tx_ring(adapter->tx_ring[i]);
-+		igc_enable_rx_ring(adapter->rx_ring[i]);
-+		napi_enable(&adapter->rx_ring[i]->q_vector->napi);
-+	}
 +	for (i = first; i < end; i++)
 +		igc_xdp_kick_napi(&adapter->rx_ring[i]->q_vector->napi);
 +}
