@@ -6,7 +6,7 @@
 STRESS_PASS is what the person who ran the test hands in: every line of PASS below, once, nothing else.
 The run must be clean, patched, of this architecture, with the paired layout and enough cycles, and on
 THIS candidate: the sha256 of its image package and the build id of the igc module inside.
-That proves that the record fits the candidate. It cannot prove that the test ran: the owner looks at
+That proves that the record fits the candidate. It cannot prove that the test ran: a maintainer looks at
 the evidence whose sha256 the record names, and that sha256 goes into the signed facts.
 
 The record becomes public. So it names the run by a random UUID and the port by an alias; the real names stay

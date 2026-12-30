@@ -3,7 +3,7 @@
 #
 #   ci/plan.sh        in a clone with all tags
 #
-# A build starts when VERSION changes on main, or by hand. The owner's first tag, k<NAME>-<ARCH>, uses the name
+# A build starts when VERSION changes on main, or by hand. The first tag, k<NAME>-<ARCH>, uses the name
 # up: no new build of either architecture under it.
 set -euo pipefail
 cd "$(dirname "$0")/.."

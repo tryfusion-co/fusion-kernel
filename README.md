@@ -96,10 +96,10 @@ build still fetches kernel.org's signed list of checksums.
 
    **This file becomes public.** The real names of the machine, the port and the run stay in the evidence, which
    does not. Write the UUID into the evidence too.
-3. **Tag.** The owner makes the tag `kKREL-ARCH` on the commit that was built, for each architecture when its own
-   run is done. Only the owner can; this uses the name up for good. A change after that needs the next number.
+3. **Tag.** A maintainer makes the tag `kKREL-ARCH` on the commit that was built, for each architecture when its own
+   run is done. Only a maintainer can; this uses the name up for good. A change after that needs the next number.
 4. **Approve.** `gh workflow run approve.yml --ref kKREL-ARCH -f run_id=RUN -F stress_pass=@stress-pass`.
-   The workflow checks the pass against this very candidate and stops. **The owner reads the evidence,**
+   The workflow checks the pass against this very candidate and stops. **A maintainer reads the evidence,**
    compares its sha256 with the one in the log, and says yes. Then the workflow signs and publishes the
    release: a draft first, public when GitHub shows every file with our sha256. The packages do not change.
    Our own host fetches the new kernel within about 17 minutes.
@@ -173,5 +173,3 @@ A fix for the kernel itself should go to the kernel's own mailing lists.
   ([`LICENSE`](LICENSE)), as Linux itself. The patches belong to the authors named in them.
 - `keys/`: the public keys of kernel.org's signers, copied from kernel.org.
 - Everything else (`build.sh`, `ci/`, `tests/`, `mirror/`, `docs/`, the workflows, the texts): GPL-2.0-only.
-  **Waiting for the owner's yes.** This entry is the only place that says it. After the yes, delete everything
-  from "Waiting" on. No kernel may go out before: GPLv2 counts the scripts that control the build as source.

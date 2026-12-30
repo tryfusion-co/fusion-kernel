@@ -1,4 +1,4 @@
-# Approve a candidate for ONE architecture and publish it. The owner makes the tag k<KREL>-<ARCH> on the commit
+# Approve a candidate for ONE architecture and publish it. A maintainer makes the tag k<KREL>-<ARCH> on the commit
 # that was built, then starts this ON THAT TAG with the record of a clean stress run:
 #
 #   gh workflow run approve.yml --ref k<KREL>-<ARCH> -f run_id=BUILD_RUN -F stress_pass=@stress-pass
@@ -78,7 +78,7 @@ jobs:
     needs: kit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: approve    # here the owner looks at the evidence of the run and says yes
+    environment: approve    # here a maintainer looks at the evidence of the run and says yes
     permissions:
       contents: read
       id-token: write   # cosign keyless

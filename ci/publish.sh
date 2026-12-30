@@ -6,7 +6,7 @@
 # All files go into a new draft, which only people who may write here can see. It becomes public when GitHub
 # shows every file with our sha256. An answer that gets lost decides nothing: the state of the release does.
 # This deletes nothing. It may stop anywhere and run again: a public release must be this very kit, or it
-# stops; a draft of a dead run stays, and the owner may delete it by hand.
+# stops; a draft of a dead run stays, and a maintainer may delete it by hand.
 set -euo pipefail
 D=$1 K=$2 A=$3 T=k$2-$3 R=$GITHUB_REPOSITORY; HERE=$(cd "$(dirname "$0")" && pwd); GH=${GH:-gh}
 export LC_ALL=C
