@@ -3,3 +3,5 @@
 0001-igc-disable-NAPI-before-ring-reset.patch
 0002-igc-quiesce-TX-queue-and-wait-for-HW-before-ring-reset.patch
 0003-igc-re-arm-queue-interrupt-after-ring-reset.patch
+0004-igc-reset-adapter-when-queue-does-not-stop.patch
+0005-igc-open-TX-ring-to-other-CPUs-only-after-setup.patch
