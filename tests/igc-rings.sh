@@ -48,7 +48,7 @@ plant "always a reset" igc_xdp.c '("if (!err) {\n\t\tfor", "if (0) {\n\t\tfor")'
 plant "a card that is gone is waited for" igc_main.c '(" ||\n\t\t    IGC_REMOVED(READ_ONCE(hw->hw_addr))", "")' "waits for it"
 plant "descriptors freed all the same" igc_main.c '("\t\ttx_ring->desc = NULL;\n\t}", "\t}")' "descriptors freed while"
 plant "the flag goes first" igc_main.c '("\t/* disable the queue */\n\twr32(IGC_TXDCTL", "\tclear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);\n\twr32(IGC_TXDCTL")' "behind the tail"
-plant "the flag goes before the queue is on" igc_main.c '("\t/* disable the queue */\n\twr32(IGC_TXDCTL", "\tclear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);\n\twr32(IGC_TXDCTL")' "tail of a queue that is off is written"
+plant "the flag goes before the queue is on" igc_main.c '("\twr32(IGC_TXDCTL(reg_idx), txdctl);", "\tclear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);\n\twr32(IGC_TXDCTL(reg_idx), txdctl);")' "tail of a queue that is off is written"
 plant "the flag stays" igc_main.c '("clear_bit(IGC_RING_FLAG_TX_DISABLED, &ring->flags);", "")' "after the next open"
 plant "the send ring's own NAPI is forgotten" igc_xdp.c '("if (adapter->tx_ring[i]->q_vector == adapter->rx_ring[i]->q_vector)", "if (1)")' "separate vectors.*send buffers freed while the NAPI runs"
 plant "a shared NAPI is taken twice" igc_xdp.c '("if (adapter->tx_ring[i]->q_vector == adapter->rx_ring[i]->q_vector)", "if (0)")' "shared vectors.*waits forever"
